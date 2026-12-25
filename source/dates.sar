@@ -1,0 +1,331 @@
+#### Calendar dates of the Gregorian calendar, from 0001-01-01 to 9999-12-31, without clock
+#### times or time zones. A function that would leave that range gives null instead.
+
+const DATE_FIRST_YEAR int64 = 1
+const DATE_LAST_YEAR int64 = 9999
+# Days are counted from 1970-01-01, which is day 0.
+const DATE_FIRST_DAY int64 = -719162
+const DATE_LAST_DAY int64 = 2932896
+
+class DateResult {
+    var date Date = null
+    var error string = ""
+}
+
+class Date {
+    var year int64 = 1970
+    var month int64 = 1
+    var day int64 = 1
+
+    func is_before(other Date) bool {
+        return days() < other.days()
+    }
+
+    func is_after(other Date) bool {
+        return days() > other.days()
+    }
+
+    func is_same(other Date) bool {
+        return days() == other.days()
+    }
+
+    ## Days since 1970-01-01, negative before it.
+    func days() int64 {
+        local const past int64 = year - 1
+        return past * 365 + past / 4 - past / 100 + past / 400 + day_of_year() - 1 + DATE_FIRST_DAY
+    }
+
+    ## Null when the result is outside the years 1 to 9999.
+    func plus_days(count int64) Date {
+        local const start int64 = days()
+        # Compared this way round because start + count could overflow.
+        if count < DATE_FIRST_DAY - start or count > DATE_LAST_DAY - start {
+            return null
+        }
+        return date_from_days(start + count)
+    }
+
+    ## The day is limited to the last day of the new month. Null when the result is outside
+    ## the years 1 to 9999.
+    func plus_months(count int64) Date {
+        local const start int64 = year * 12 + month - 1
+        if count < DATE_FIRST_YEAR * 12 - start or count > DATE_LAST_YEAR * 12 + 11 - start {
+            return null
+        }
+        local const total int64 = start + count
+        return date_limited(total / 12, total % 12 + 1, day)
+    }
+
+    ## 29 February becomes 28 February in a year without it. Null when the result is outside
+    ## the years 1 to 9999.
+    func plus_years(count int64) Date {
+        if count < DATE_FIRST_YEAR - year or count > DATE_LAST_YEAR - year {
+            return null
+        }
+        return date_limited(year + count, month, day)
+    }
+
+    ## 1 for Monday to 7 for Sunday.
+    func weekday() int64 {
+        # 0001-01-01 was a Monday.
+        return (days() - DATE_FIRST_DAY) % 7 + 1
+    }
+
+    func weekday_name() string {
+        local const names string[] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+        return names[weekday() - 1]
+    }
+
+    func month_name() string {
+        local const names string[] = [
+            "January", "February", "March", "April", "May", "June",
+            "July", "August", "September", "October", "November", "December"
+        ]
+        return names[month - 1]
+    }
+
+    ## 1 for 1 January.
+    func day_of_year() int64 {
+        local const before int64[] = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334]
+        if month > 2 and date_is_leap_year(year) {
+            return before[month - 1] + day + 1
+        }
+        return before[month - 1] + day
+    }
+
+    ## The ISO 8601 week, 1 to 53.
+    func week() int64 {
+        local const thursday int64 = day_of_year() + 4 - weekday()
+        local const length int64 = date_days_in_year(year)
+        if thursday < 1 {
+            return (thursday + date_days_in_year(year - 1) - 1) / 7 + 1
+        }
+        if thursday > length {
+            return 1
+        }
+        return (thursday - 1) / 7 + 1
+    }
+
+    ## The year that the ISO 8601 week belongs to: the one its Thursday is in.
+    func week_year() int64 {
+        local const thursday int64 = day_of_year() + 4 - weekday()
+        if thursday < 1 {
+            return year - 1
+        }
+        if thursday > date_days_in_year(year) {
+            return year + 1
+        }
+        return year
+    }
+
+    ## The date as YYYY-MM-DD.
+    func text() string {
+        return date_padded(year, 4) + "-" + date_padded(month, 2) + "-" + date_padded(day, 2)
+    }
+
+    ## The pattern with its tokens replaced: YYYY YY MONTH MMM MON MM M WEEKDAY WDAY DD D.
+    ## Text in [brackets] is copied without them.
+    func format(pattern string) string {
+        # Longest first, so that MONTH is not read as MON followed by TH.
+        local const tokens string[] = ["WEEKDAY", "MONTH", "YYYY", "WDAY", "MMM", "MON", "YY", "MM", "DD", "M", "D"]
+        local var pieces uint8[][] = []
+        for token in tokens {
+            pieces.add(token.to_bytes())
+        }
+        local const input uint8[] = pattern.to_bytes()
+        local var output uint8[] = []
+        local var index int64 = 0
+        while index < input.length {
+            if input[index] == 91 {
+                local const close int64 = date_find_byte(input, 93, index + 1)
+                if close != -1 {
+                    index = index + 1
+                    while index < close {
+                        output.add(input[index])
+                        index = index + 1
+                    }
+                    index = index + 1
+                    continue
+                }
+            }
+            local var found int64 = -1
+            for piece, position in pieces {
+                if date_bytes_match(input, index, piece) {
+                    found = position
+                    break
+                }
+            }
+            if found == -1 {
+                output.add(input[index])
+                index = index + 1
+            } else {
+                for byte in token_text(tokens[found]).to_bytes() {
+                    output.add(byte)
+                }
+                index = index + tokens[found].length
+            }
+        }
+        return output.to_text()
+    }
+
+    func token_text(token string) string {
+        if token == "WEEKDAY" {
+            return weekday_name()
+        } else if token == "MONTH" {
+            return month_name()
+        } else if token == "YYYY" {
+            return date_padded(year, 4)
+        } else if token == "WDAY" {
+            return date_short_name(weekday_name())
+        } else if token == "MMM" {
+            return date_short_name(month_name())
+        } else if token == "YY" {
+            return date_padded(year % 100, 2)
+        } else if token == "MM" or token == "MON" {
+            return date_padded(month, 2)
+        } else if token == "DD" {
+            return date_padded(day, 2)
+        } else if token == "M" {
+            return date_padded(month, 1)
+        }
+        return date_padded(day, 1)
+    }
+}
+
+func date_new(year int64, month int64, day int64) DateResult {
+    if year < DATE_FIRST_YEAR or year > DATE_LAST_YEAR {
+        return DateResult.new(error: "Year must be 1 to 9999, found " + year)
+    }
+    if month < 1 or month > 12 {
+        return DateResult.new(error: "Month must be 1 to 12, found " + month)
+    }
+    local const last int64 = date_days_in_month(year, month)
+    if day < 1 or day > last {
+        local const place string = date_padded(year, 4) + "-" + date_padded(month, 2)
+        return DateResult.new(error: "Day must be 1 to " + last + " in " + place + ", found " + day)
+    }
+    return DateResult.new(date: Date.new(year: year month: month day: day))
+}
+
+## Reads exactly YYYY-MM-DD, with nothing around it.
+func date_parse(text string) DateResult {
+    local const bytes uint8[] = text.to_bytes()
+    local var valid bool = bytes.length == 10
+    for byte, index in bytes {
+        if index == 4 or index == 7 {
+            valid = valid and byte == 45
+        } else {
+            valid = valid and byte >= 48 and byte <= 57
+        }
+    }
+    if not valid {
+        return DateResult.new(error: "Date must be written YYYY-MM-DD, found '" + text + "'")
+    }
+    local const parts string[] = text.split("-")
+    return date_new(parts[0].to_int64(), parts[1].to_int64(), parts[2].to_int64())
+}
+
+## The local date of this device.
+func date_today() Date {
+    # One call for all three parts, so that midnight cannot come between them. MON is the
+    # number of the month here.
+    local const parts string[] = Time.get_local("YYYY-MON-DD").split("-")
+    return Date.new(year: parts[0].to_int64() month: parts[1].to_int64() day: parts[2].to_int64())
+}
+
+## The date that many days after 1970-01-01, or before it when negative. Null when the result
+## is outside the years 1 to 9999.
+func date_from_days(days int64) Date {
+    if days < DATE_FIRST_DAY or days > DATE_LAST_DAY {
+        return null
+    }
+    # Years are counted from 1 March here, so that a leap day is the last day of its year, and
+    # in groups of 400 years, which all have 146097 days.
+    local const total int64 = days + 719468
+    local const group int64 = total / 146097
+    local const rest int64 = total % 146097
+    local const past int64 = (rest - rest / 1460 + rest / 36524 - rest / 146096) / 365
+    local const day_index int64 = rest - (past * 365 + past / 4 - past / 100)
+    local const month_index int64 = (day_index * 5 + 2) / 153
+    local const day int64 = day_index - (month_index * 153 + 2) / 5 + 1
+    if month_index < 10 {
+        return Date.new(year: group * 400 + past month: month_index + 3 day: day)
+    }
+    return Date.new(year: group * 400 + past + 1 month: month_index - 9 day: day)
+}
+
+func date_is_leap_year(year int64) bool {
+    return year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
+}
+
+## 28 to 31, or 0 when there is no such month.
+func date_days_in_month(year int64, month int64) int64 {
+    if month < 1 or month > 12 {
+        return 0
+    }
+    if month == 2 {
+        if date_is_leap_year(year) {
+            return 29
+        }
+        return 28
+    }
+    if month == 4 or month == 6 or month == 9 or month == 11 {
+        return 30
+    }
+    return 31
+}
+
+## Negative when end is before start.
+func date_days_between(start Date, end Date) int64 {
+    return end.days() - start.days()
+}
+
+func date_days_in_year(year int64) int64 {
+    if date_is_leap_year(year) {
+        return 366
+    }
+    return 365
+}
+
+func date_limited(year int64, month int64, day int64) Date {
+    return Date.new(year: year month: month day: minimum(day, date_days_in_month(year, month)))
+}
+
+## The number with zeros before it up to that many digits.
+func date_padded(value int64, digits int64) string {
+    local var text string = "" + value
+    while text.length < digits {
+        text = "0" + text
+    }
+    return text
+}
+
+## The first three letters.
+func date_short_name(name string) string {
+    local const bytes uint8[] = name.to_bytes()
+    local const short uint8[] = [bytes[0], bytes[1], bytes[2]]
+    return short.to_text()
+}
+
+func date_bytes_match(bytes uint8[], start int64, wanted uint8[]) bool {
+    if start + wanted.length > bytes.length {
+        return false
+    }
+    for byte, index in wanted {
+        if bytes[start + index] != byte {
+            return false
+        }
+    }
+    return true
+}
+
+func date_find_byte(bytes uint8[], wanted uint8, start int64) int64 {
+    local var index int64 = start
+    while index < bytes.length {
+        if bytes[index] == wanted {
+            return index
+        }
+        index = index + 1
+    }
+    return -1
+}

@@ -1,0 +1,158 @@
+func dates_test_expect(condition bool, label string) {
+    if not condition {
+        print("FAIL: " + label)
+    }
+}
+
+func dates_test_text(date Date) string {
+    if date == null {
+        return "null"
+    }
+    return date.text()
+}
+
+## One line for each date in cases.csv, which run.py compares with Python's own calendar.
+func dates_test_cases() {
+    local const rows string[][] = CSV.parse(file.read("cases.csv"))
+    local var output TextBuilder = TextBuilder.new()
+    for row in rows {
+        local const result DateResult = date_parse(row[0])
+        if result.date == null {
+            print("FAIL: " + result.error)
+            continue
+        }
+        local const date Date = result.date.duplicate()
+        output.add(date.text() + "," + date.year + "," + date.month + "," + date.day)
+        output.add("," + date.days() + "," + date.weekday() + "," + date.day_of_year())
+        output.add("," + date.week_year() + "," + date.week())
+        output.add("," + date.weekday_name() + "," + date.month_name())
+        output.add("," + date.format("YYYY|YY|MONTH|MMM|MON|MM|M|WEEKDAY|WDAY|DD|D"))
+        output.add("," + dates_test_text(date_from_days(date.days())))
+        output.add("," + dates_test_text(date.plus_days(row[1].to_int64())))
+        output.add("," + dates_test_text(date.plus_months(row[2].to_int64())))
+        output.add_line("," + dates_test_text(date.plus_years(row[3].to_int64())))
+    }
+    file.write("cases.out", output.build())
+}
+
+func dates_test_months() {
+    local var output TextBuilder = TextBuilder.new()
+    local var year int64 = 1
+    while year <= 9999 {
+        output.add("" + year + "," + date_is_leap_year(year))
+        local var month int64 = 1
+        while month <= 12 {
+            output.add("," + date_days_in_month(year, month))
+            month = month + 1
+        }
+        output.add_line("")
+        year = year + 1
+    }
+    file.write("months.out", output.build())
+}
+
+## Walks through every date there is, one day at a time.
+func dates_test_every_day() {
+    local var number int64 = -719162
+    local var year int64 = 1
+    local var month int64 = 1
+    local var day int64 = 1
+    local var wrong int64 = 0
+    while year <= 9999 {
+        local const date Date = date_from_days(number)
+        if date.year != year or date.month != month or date.day != day or date.days() != number {
+            wrong = wrong + 1
+        }
+        number = number + 1
+        day = day + 1
+        if day > date_days_in_month(year, month) {
+            day = 1
+            month = month + 1
+        }
+        if month > 12 {
+            month = 1
+            year = year + 1
+        }
+    }
+    dates_test_expect(wrong == 0, "every day")
+    dates_test_expect(number == 2932897, "number of days")
+}
+
+func dates_test_invalid() {
+    local const rows string[][] = CSV.parse(file.read("invalid.csv"))
+    for row in rows {
+        local const result DateResult = date_parse(row[0])
+        dates_test_expect(result.date == null, "parsed: " + row[0])
+        dates_test_expect(result.error == row[1], "error for " + row[0] + ": " + result.error)
+    }
+}
+
+func dates_test_new_error(year int64, month int64, day int64, error string) {
+    local const result DateResult = date_new(year, month, day)
+    dates_test_expect(result.date == null and result.error == error, "date_new: " + result.error)
+}
+
+func dates_test_format(date Date, pattern string, expected string) {
+    local const actual string = date.format(pattern)
+    dates_test_expect(actual == expected, "format " + pattern + ": " + actual)
+}
+
+func main() {
+    dates_test_cases()
+    dates_test_months()
+    dates_test_every_day()
+    dates_test_invalid()
+
+    dates_test_new_error(0, 1, 1, "Year must be 1 to 9999, found 0")
+    dates_test_new_error(10000, 1, 1, "Year must be 1 to 9999, found 10000")
+    dates_test_new_error(-5, 1, 1, "Year must be 1 to 9999, found -5")
+    dates_test_new_error(2026, 0, 1, "Month must be 1 to 12, found 0")
+    dates_test_new_error(2026, 13, 1, "Month must be 1 to 12, found 13")
+    dates_test_new_error(2026, 4, 31, "Day must be 1 to 30 in 2026-04, found 31")
+    dates_test_new_error(2026, 4, 0, "Day must be 1 to 30 in 2026-04, found 0")
+    dates_test_new_error(1900, 2, 29, "Day must be 1 to 28 in 1900-02, found 29")
+    dates_test_expect(date_days_in_month(2026, 0) == 0, "month 0")
+    dates_test_expect(date_days_in_month(2026, 13) == 0, "month 13")
+
+    local const made DateResult = date_new(2024, 1, 31)
+    dates_test_expect(made.error == "", "date_new")
+    local const early Date = made.date.duplicate()
+    local const late Date = early.plus_months(1)
+    dates_test_expect(late.text() == "2024-02-29", "last day of a shorter month")
+    dates_test_expect(late.plus_years(1).text() == "2025-02-28", "leap day plus a year")
+    dates_test_expect(early.text() == "2024-01-31", "plus leaves the date alone")
+    dates_test_expect(early.is_before(late) and not late.is_before(early), "is_before")
+    dates_test_expect(late.is_after(early) and not early.is_after(late), "is_after")
+    dates_test_expect(not early.is_before(early) and not early.is_after(early), "neither before nor after")
+    dates_test_expect(early.is_same(early.plus_days(0)) and not early.is_same(late), "is_same")
+    dates_test_expect(date_days_between(early, late) == 29, "days between")
+    dates_test_expect(date_days_between(late, early) == -29, "days between backwards")
+
+    local const first Date = date_from_days(-719162)
+    local const last Date = date_from_days(2932896)
+    local const smallest int64 = -9223372036854775807
+    local const largest int64 = 9223372036854775807
+    dates_test_expect(first.text() == "0001-01-01" and last.text() == "9999-12-31", "first and last date")
+    dates_test_expect(date_from_days(-719163) == null and date_from_days(2932897) == null, "days outside")
+    dates_test_expect(date_from_days(smallest) == null and date_from_days(largest) == null, "days far outside")
+    dates_test_expect(first.plus_days(-1) == null and last.plus_days(1) == null, "plus_days outside")
+    dates_test_expect(first.plus_months(-1) == null and last.plus_months(1) == null, "plus_months outside")
+    dates_test_expect(first.plus_years(-1) == null and last.plus_years(1) == null, "plus_years outside")
+    dates_test_expect(early.plus_days(largest) == null and early.plus_days(smallest) == null, "plus_days far outside")
+    dates_test_expect(early.plus_months(largest) == null and early.plus_months(smallest) == null, "plus_months far outside")
+    dates_test_expect(early.plus_years(largest) == null and early.plus_years(smallest) == null, "plus_years far outside")
+
+    dates_test_format(early, "", "")
+    dates_test_format(early, "DD/MM/YYYY", "31/01/2024")
+    dates_test_format(early, "[Day] D [of] MONTH", "Day 31 of January")
+    dates_test_format(early, "[DD] DD", "DD 31")
+    dates_test_format(early, "YYYYMMDD", "20240131")
+    dates_test_format(early, "MMMM YYY Y", "Jan1 24Y Y")
+    dates_test_format(early, "[] [[] ]", " [ ]")
+    dates_test_format(early, "[DD", "[31")
+    dates_test_format(early, "yyyy-mm-dd", "yyyy-mm-dd")
+    dates_test_format(early, "D日 [東京 MM] é", "31日 東京 MM é")
+
+    file.write("today.out", date_today().text())
+    print("dates tests passed")
+}
